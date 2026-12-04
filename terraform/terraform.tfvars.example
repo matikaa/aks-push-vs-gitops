@@ -1,0 +1,17 @@
+# Cost-optimized variables for Master's thesis testing (minimal budget)
+prefix                     = "devops"
+environment                = "lab"
+location                   = "polandcentral"
+
+# 1 Node of burstable B-series (2 vCPU, 4GB RAM) costs ~$0.04 / hour (~$30 / month if running 24/7)
+node_count                 = 1
+node_vm_size               = "Standard_B2s"
+
+# Basic SKU for ACR costs ~$5 / month
+acr_sku                    = "Basic"
+
+# ArgoCD access: ClusterIP uses 'kubectl port-forward' (saves Public IP cost)
+argocd_server_service_type = "ClusterIP"
+
+# Leave acr_name empty for automatic unique name, or specify one (5-50 alphanumeric characters):
+# acr_name   = "acrdevopslab01"

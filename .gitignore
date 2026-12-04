@@ -1,6 +1,7 @@
 # Compiled binaries and packages
 *.tfstate
 *.tfstate.*
+tfplan
 crash.log
 crash.*.log
 *.tfvars
@@ -23,15 +24,13 @@ id_rsa*
 kubeconfig*
 *.kubeconfig
 
-# Python / Apps
-__pycache__/
-*.py[cod]
-*$py.class
-.venv/
-venv/
-ENV/
-*.env
-*.env.*
+# Java / Maven
+target/
+*.class
+*.jar
+*.war
+*.ear
+.mvn/
 
 # OS / IDE
 .DS_Store
