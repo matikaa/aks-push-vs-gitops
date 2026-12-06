@@ -4,13 +4,13 @@ kind: Kustomization
 namespace: app-gitops
 
 resources:
-  - namespace.yaml
-  - postgres.yaml
-  - configmap.yaml
-  - deployment.yaml
-  - service.yaml
+- namespace.yaml
+- postgres.yaml
+- configmap.yaml
+- deployment.yaml
+- service.yaml
 
 images:
-  - name: sample-app
-    newName: mcr.microsoft.com/azuredocs/aci-helloworld
-    newTag: latest
+- name: sample-app
+  newName: acrdevopsmk01.azurecr.io/sample-app-gitops
+  newTag: 0e360ba6ec87d255c58deeb5851c64becb28d812
