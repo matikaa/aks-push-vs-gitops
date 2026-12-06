@@ -1,11 +1,11 @@
 # Cost-optimized variables for Master's thesis testing (minimal budget)
 prefix                     = "devops"
 environment                = "lab"
-location                   = "polandcentral"
+location                   = "swedencentral"
 
-# 1 Node of burstable B-series (2 vCPU, 4GB RAM) costs ~$0.04 / hour (~$30 / month if running 24/7)
+# 1 Node of burstable B-series v2 (2 vCPU, 8GB RAM)
 node_count                 = 1
-node_vm_size               = "Standard_B2s"
+node_vm_size               = "Standard_B2s_v2"
 
 # Basic SKU for ACR costs ~$5 / month
 acr_sku                    = "Basic"

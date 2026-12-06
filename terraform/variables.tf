@@ -13,7 +13,7 @@ variable "environment" {
 variable "location" {
   description = "Azure region for deployments"
   type        = string
-  default     = "polandcentral"
+  default     = "swedencentral"
 }
 
 variable "acr_name" {
@@ -53,9 +53,9 @@ variable "node_count" {
 }
 
 variable "node_vm_size" {
-  description = "Azure VM SKU for worker nodes (Standard_B2s is cost-effective burstable SKU)"
+  description = "Azure VM SKU for worker nodes (Standard_B2s_v2 is cost-effective burstable SKU with 2 vCPU, 8 GB RAM)"
   type        = string
-  default     = "Standard_B2s"
+  default     = "Standard_B2s_v2"
 }
 
 variable "aks_service_cidr" {

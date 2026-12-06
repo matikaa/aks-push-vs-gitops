@@ -6,7 +6,7 @@ variable "name" {
 variable "location" {
   description = "Azure region for the resources"
   type        = string
-  default     = "polandcentral"
+  default     = "swedencentral"
 }
 
 variable "tags" {

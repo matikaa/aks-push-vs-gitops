@@ -39,9 +39,9 @@ variable "node_count" {
 }
 
 variable "node_vm_size" {
-  description = "VM SKU for the worker nodes (e.g. Standard_B2s, Standard_D2s_v5)"
+  description = "VM SKU for the worker nodes (e.g. Standard_B2s_v2, Standard_D2s_v5)"
   type        = string
-  default     = "Standard_B2s"
+  default     = "Standard_B2s_v2"
 }
 
 variable "vnet_subnet_id" {
