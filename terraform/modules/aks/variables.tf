@@ -68,6 +68,12 @@ variable "acr_id" {
   default     = null
 }
 
+variable "attach_acr" {
+  description = "Whether to assign AcrPull role to AKS kubelet identity"
+  type        = bool
+  default     = true
+}
+
 variable "tags" {
   description = "Resource tags"
   type        = map(string)
