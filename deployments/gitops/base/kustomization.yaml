@@ -13,4 +13,4 @@ resources:
 images:
 - name: sample-app
   newName: acrdevopsmk01.azurecr.io/sample-app-gitops
-  newTag: 0e360ba6ec87d255c58deeb5851c64becb28d812
+  newTag: 1.0.1
