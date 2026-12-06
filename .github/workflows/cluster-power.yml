@@ -1,0 +1,52 @@
+name: "Cluster - Start & Stop (Cost Saver)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Choose whether to pause or resume the AKS cluster"
+        required: true
+        default: "stop"
+        type: choice
+        options:
+          - stop
+          - start
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  power-management:
+    name: "AKS Cluster Power Management"
+    runs-on: ubuntu-latest
+    env:
+      AKS_CLUSTER_NAME: ${{ secrets.AKS_CLUSTER_NAME || 'aks-devops-lab' }}
+      AKS_RESOURCE_GROUP: ${{ secrets.AKS_RESOURCE_GROUP || 'rg-devops-lab' }}
+
+    steps:
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+
+      - name: Stop AKS Cluster
+        if: ${{ github.event.inputs.action == 'stop' }}
+        run: |
+          echo "Pausing AKS cluster '${{ env.AKS_CLUSTER_NAME }}'..."
+          az aks stop \
+            --resource-group ${{ env.AKS_RESOURCE_GROUP }} \
+            --name ${{ env.AKS_CLUSTER_NAME }}
+          echo "Cluster stopped! VM compute billing is now 0 USD."
+
+      - name: Start AKS Cluster
+        if: ${{ github.event.inputs.action == 'start' }}
+        run: |
+          echo "Resuming AKS cluster '${{ env.AKS_CLUSTER_NAME }}'..."
+          az aks start \
+            --resource-group ${{ env.AKS_RESOURCE_GROUP }} \
+            --name ${{ env.AKS_CLUSTER_NAME }}
+          echo "Cluster started and running!"
