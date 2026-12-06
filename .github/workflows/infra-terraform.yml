@@ -131,6 +131,15 @@ jobs:
         working-directory: ${{ env.WORKING_DIR }}
         run: terraform apply -auto-approve tfplan
 
+      - name: Bootstrap ArgoCD Application (if present)
+        if: ${{ hashFiles('deployments/gitops/argocd-app/sample-app-application.yaml') != '' }}
+        run: |
+          az aks get-credentials \
+            --resource-group "${{ secrets.AKS_RESOURCE_GROUP || 'rg-devops-lab' }}" \
+            --name "${{ secrets.AKS_CLUSTER_NAME || 'aks-devops-lab' }}" \
+            --overwrite-existing
+          kubectl apply -f deployments/gitops/argocd-app/sample-app-application.yaml
+
   destroy:
     name: "Terraform Destroy (Approval Required)"
     needs: [plan]

@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sample-app-config
+  namespace: app-gitops
+  labels:
+    app: sample-app-gitops
+    deployment-model: gitops
+data:
+  APP_ENVIRONMENT: "gitops-lab"
+  APP_MESSAGE: "Configured declaratively via ArgoCD GitOps"

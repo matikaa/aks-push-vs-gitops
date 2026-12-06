@@ -1,0 +1,134 @@
+name: "Deploy - Push-based Model"
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: "Application version tag (e.g. 1.0.1)"
+        required: true
+        default: "1.0.0"
+  push:
+    paths:
+      - "apps/sample-app/**"
+      - "deployments/push-based/**"
+      - ".github/workflows/deploy-push.yml"
+    branches:
+      - main
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  build-and-push:
+    name: "Push Model: Build, Push to ACR, and Deploy to AKS"
+    runs-on: ubuntu-latest
+    env:
+      ACR_NAME: ${{ secrets.ACR_NAME }}
+      AKS_CLUSTER_NAME: ${{ secrets.AKS_CLUSTER_NAME || 'aks-devops-lab' }}
+      AKS_RESOURCE_GROUP: ${{ secrets.AKS_RESOURCE_GROUP || 'rg-devops-lab' }}
+      IMAGE_NAME: "sample-app-push"
+      APP_VERSION: ${{ github.event.inputs.app_version || github.sha }}
+
+    steps:
+      - name: Record Workflow Start Timestamp
+        run: echo "WORKFLOW_START_TS=$(date +%s)" >> $GITHUB_ENV
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Azure ACR Login
+        run: az acr login --name ${{ env.ACR_NAME }}
+
+      - name: Build and Push Docker Image
+        run: |
+          ACR_LOGIN_SERVER=$(az acr show --name ${{ env.ACR_NAME }} --query loginServer --output tsv)
+          IMAGE_TAG="${ACR_LOGIN_SERVER}/${{ env.IMAGE_NAME }}:${{ env.APP_VERSION }}"
+          
+          echo "Building image: $IMAGE_TAG"
+          docker build \
+            --build-arg APP_VERSION=${{ env.APP_VERSION }} \
+            -t $IMAGE_TAG \
+            apps/sample-app
+
+          docker push $IMAGE_TAG
+          echo "IMAGE_FULL_TAG=$IMAGE_TAG" >> $GITHUB_ENV
+          echo "BUILD_END_TS=$(date +%s)" >> $GITHUB_ENV
+
+      - name: Connect to AKS Cluster
+        uses: azure/aks-set-context@v3
+        with:
+          resource-group: ${{ env.AKS_RESOURCE_GROUP }}
+          cluster-name: ${{ env.AKS_CLUSTER_NAME }}
+
+      - name: Deploy to AKS (kubectl apply)
+        run: |
+          echo "Deploying to AKS namespace app-push..."
+          kubectl apply -f deployments/push-based/k8s/namespace.yaml
+          kubectl apply -f deployments/push-based/k8s/postgres.yaml
+          kubectl apply -f deployments/push-based/k8s/configmap.yaml
+
+          sed -i "s|#{IMAGE_PLACEHOLDER}#|${{ env.IMAGE_FULL_TAG }}|g" deployments/push-based/k8s/deployment.yaml
+          sed -i "s|#{APP_VERSION}#|${{ env.APP_VERSION }}|g" deployments/push-based/k8s/deployment.yaml
+
+          kubectl apply -f deployments/push-based/k8s/deployment.yaml
+          kubectl apply -f deployments/push-based/k8s/service.yaml
+
+      - name: Verify Rollout & Measure Lead Time
+        run: |
+          kubectl rollout status deployment/sample-app-push -n app-push --timeout=240s
+
+          EXTERNAL_IP=""
+          for i in $(seq 1 30); do
+            EXTERNAL_IP=$(kubectl get svc sample-app-push-svc -n app-push -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
+            if [ -n "$EXTERNAL_IP" ]; then
+              break
+            fi
+            sleep 2
+          done
+
+          if [ -n "$EXTERNAL_IP" ]; then
+            pwsh -File scripts/measure-deployment-time.ps1 \
+              -EndpointUrl "http://${EXTERNAL_IP}" \
+              -ExpectedVersion "${{ env.APP_VERSION }}" \
+              -MaxTimeoutSeconds 300 \
+              -OutputJsonPath push-metrics.json
+          fi
+
+          END_TS=$(date +%s)
+          TOTAL_SEC=$(( END_TS - WORKFLOW_START_TS ))
+          BUILD_SEC=$(( BUILD_END_TS - WORKFLOW_START_TS ))
+          DEPLOY_SEC=$(( END_TS - BUILD_END_TS ))
+
+          cat <<EOF > push-report.md
+          ### Experiment 1: Push-based Deployment Metrics
+          - **Version:** \`${{ env.APP_VERSION }}\`
+          - **Endpoint:** \`http://${EXTERNAL_IP:-pending}/version\`
+
+          | Phase | Duration (s) |
+          | :--- | :---: |
+          | CI (Docker Build & ACR Push) | **${BUILD_SEC}s** |
+          | CD (kubectl apply & Pod Readiness) | **${DEPLOY_SEC}s** |
+          | **Total Lead Time** | **${TOTAL_SEC}s** |
+          EOF
+
+          cat push-report.md >> $GITHUB_STEP_SUMMARY
+          kubectl get pods,svc -n app-push
+
+      - name: Upload Metrics Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: push-deployment-report
+          path: |
+            push-report.md
+            push-metrics.json
+          if-no-files-found: ignore
+          retention-days: 30

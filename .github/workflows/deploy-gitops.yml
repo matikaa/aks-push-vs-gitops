@@ -1,0 +1,179 @@
+name: "Deploy - GitOps Model (ArgoCD)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: "Application version tag (e.g. 1.0.1)"
+        required: true
+        default: "1.0.0"
+  push:
+    paths:
+      - "apps/sample-app/**"
+      - ".github/workflows/deploy-gitops.yml"
+    branches:
+      - main
+
+permissions:
+  id-token: write
+  contents: write
+
+jobs:
+  build-and-update-git:
+    name: "GitOps Model (CI): Build, Push to ACR & Update Git"
+    runs-on: ubuntu-latest
+    outputs:
+      workflow_start_ts: ${{ steps.start.outputs.ts }}
+      ci_end_ts: ${{ steps.commit.outputs.ts }}
+      app_version: ${{ steps.meta.outputs.app_version }}
+    env:
+      ACR_NAME: ${{ secrets.ACR_NAME }}
+      IMAGE_NAME: "sample-app-gitops"
+      APP_VERSION: ${{ github.event.inputs.app_version || github.sha }}
+
+    steps:
+      - name: Record Workflow Start Timestamp
+        id: start
+        run: echo "ts=$(date +%s)" >> $GITHUB_OUTPUT
+
+      - name: Export App Version
+        id: meta
+        run: echo "app_version=${{ env.APP_VERSION }}" >> $GITHUB_OUTPUT
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Azure ACR Login
+        run: az acr login --name ${{ env.ACR_NAME }}
+
+      - name: Build and Push Docker Image
+        run: |
+          ACR_LOGIN_SERVER=$(az acr show --name ${{ env.ACR_NAME }} --query loginServer --output tsv)
+          IMAGE_TAG="${ACR_LOGIN_SERVER}/${{ env.IMAGE_NAME }}:${{ env.APP_VERSION }}"
+          
+          echo "Building image: $IMAGE_TAG"
+          docker build \
+            --build-arg APP_VERSION=${{ env.APP_VERSION }} \
+            -t $IMAGE_TAG \
+            apps/sample-app
+
+          docker push $IMAGE_TAG
+          echo "ACR_LOGIN_SERVER=$ACR_LOGIN_SERVER" >> $GITHUB_ENV
+
+      - name: Update Kustomize Manifests
+        working-directory: deployments/gitops/base
+        run: |
+          echo "Updating image in kustomization.yaml..."
+          NEW_IMAGE_PATH="${{ env.ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}"
+          kustomize edit set image sample-app="${NEW_IMAGE_PATH}:${{ env.APP_VERSION }}"
+          
+          sed -i -E '/name: APP_VERSION/{n;s/value: "[^"]*"/value: "'"${{ env.APP_VERSION }}"'"/}' deployment.yaml
+
+      - name: Commit and Push Desired State Changes
+        id: commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          
+          git add deployments/gitops/base/kustomization.yaml deployments/gitops/base/deployment.yaml
+          
+          if git diff --staged --quiet; then
+            echo "No manifest changes to commit."
+          else
+            git commit -m "chore(gitops): update sample-app image tag to ${{ env.APP_VERSION }} [skip ci]"
+            git push origin main
+            echo "Changes pushed to Git. ArgoCD will reconcile the cluster state automatically."
+          fi
+          echo "ts=$(date +%s)" >> $GITHUB_OUTPUT
+
+  measure-sync:
+    name: "GitOps Model (Observer): Measure ArgoCD Sync Latency"
+    needs: [build-and-update-git]
+    runs-on: ubuntu-latest
+    env:
+      AKS_CLUSTER_NAME: ${{ secrets.AKS_CLUSTER_NAME || 'aks-devops-lab' }}
+      AKS_RESOURCE_GROUP: ${{ secrets.AKS_RESOURCE_GROUP || 'rg-devops-lab' }}
+      APP_VERSION: ${{ needs.build-and-update-git.outputs.app_version }}
+      START_TS: ${{ needs.build-and-update-git.outputs.workflow_start_ts }}
+      CI_END_TS: ${{ needs.build-and-update-git.outputs.ci_end_ts }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Connect to AKS (Read-Only Benchmark Observer)
+        uses: azure/aks-set-context@v3
+        with:
+          resource-group: ${{ env.AKS_RESOURCE_GROUP }}
+          cluster-name: ${{ env.AKS_CLUSTER_NAME }}
+
+      - name: Wait for ArgoCD Reconciliation & Measure Lead Time
+        run: |
+          EXTERNAL_IP=""
+          for i in $(seq 1 30); do
+            EXTERNAL_IP=$(kubectl get svc sample-app-gitops-svc -n app-gitops -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
+            if [ -n "$EXTERNAL_IP" ]; then
+              break
+            fi
+            sleep 5
+          done
+
+          if [ -z "$EXTERNAL_IP" ]; then
+            echo "### Experiment 1: GitOps Deployment Metrics" >> $GITHUB_STEP_SUMMARY
+            echo "> ArgoCD Application service (\`sample-app-gitops-svc\` in \`app-gitops\`) not found yet. Apply \`deployments/gitops/argocd-app/sample-app-application.yaml\` first." >> $GITHUB_STEP_SUMMARY
+            exit 0
+          fi
+
+          pwsh -File scripts/measure-deployment-time.ps1 \
+            -EndpointUrl "http://${EXTERNAL_IP}" \
+            -ExpectedVersion "${{ env.APP_VERSION }}" \
+            -MaxTimeoutSeconds 420 \
+            -OutputJsonPath gitops-metrics.json
+
+          END_TS=$(date +%s)
+          TOTAL_SEC=$(( END_TS - START_TS ))
+          BUILD_SEC=$(( CI_END_TS - START_TS ))
+          SYNC_SEC=$(( END_TS - CI_END_TS ))
+
+          cat <<EOF > gitops-report.md
+          ### Experiment 1: GitOps (ArgoCD) Deployment Metrics
+          - **Version:** \`${{ env.APP_VERSION }}\`
+          - **Endpoint:** \`http://${EXTERNAL_IP}/version\`
+
+          | Phase | Duration (s) |
+          | :--- | :---: |
+          | CI (Docker Build, ACR Push & Git Commit) | **${BUILD_SEC}s** |
+          | CD (ArgoCD Poll + Pull & Pod Readiness) | **${SYNC_SEC}s** |
+          | **Total Lead Time** | **${TOTAL_SEC}s** |
+          EOF
+
+          cat gitops-report.md >> $GITHUB_STEP_SUMMARY
+          kubectl get pods,svc -n app-gitops
+
+      - name: Upload Metrics Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitops-deployment-report
+          path: |
+            gitops-report.md
+            gitops-metrics.json
+          if-no-files-found: ignore
+          retention-days: 30

@@ -1,0 +1,84 @@
+name: "Experiments - Drift & Resource Overhead Report"
+
+on:
+  workflow_dispatch:
+    inputs:
+      experiment:
+        description: "Select experiment suite to execute"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - drift-test
+          - resource-overhead
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  run-experiments:
+    name: "Run Thesis Experiments & Generate Report"
+    runs-on: ubuntu-latest
+    env:
+      AKS_CLUSTER_NAME: ${{ secrets.AKS_CLUSTER_NAME || 'aks-devops-lab' }}
+      AKS_RESOURCE_GROUP: ${{ secrets.AKS_RESOURCE_GROUP || 'rg-devops-lab' }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Connect to AKS Cluster
+        uses: azure/aks-set-context@v3
+        with:
+          resource-group: ${{ env.AKS_RESOURCE_GROUP }}
+          cluster-name: ${{ env.AKS_CLUSTER_NAME }}
+
+      - name: Run Experiment 2 - Configuration Drift & Self-Healing
+        if: ${{ github.event.inputs.experiment == 'all' || github.event.inputs.experiment == 'drift-test' }}
+        run: |
+          pwsh -File scripts/test-drift.ps1 -ReportPath drift-report.md -RestorePushAfterTest
+          cat drift-report.md >> $GITHUB_STEP_SUMMARY
+
+      - name: Run Resource Overhead Benchmark (ArgoCD vs App Namespaces)
+        if: ${{ github.event.inputs.experiment == 'all' || github.event.inputs.experiment == 'resource-overhead' }}
+        run: |
+          {
+            echo "### Resource Overhead Report (AKS Cluster)"
+            echo ""
+            echo "#### Node Resource Usage"
+            echo '```text'
+            kubectl top nodes 2>&1 || echo "Metrics Server not available yet."
+            echo '```'
+            echo ""
+            echo "#### ArgoCD Control Plane Overhead (namespace: argocd)"
+            echo '```text'
+            kubectl top pods -n argocd 2>&1 || kubectl get pods -n argocd
+            echo '```'
+            echo ""
+            echo "#### Application Pods (app-push & app-gitops)"
+            echo '```text'
+            kubectl top pods -n app-push 2>&1 || kubectl get pods -n app-push
+            echo ""
+            kubectl top pods -n app-gitops 2>&1 || kubectl get pods -n app-gitops
+            echo '```'
+          } > overhead-report.md
+
+          cat overhead-report.md >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload Experiment Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: thesis-experiment-reports
+          path: "*-report.md"
+          if-no-files-found: ignore
+          retention-days: 30
