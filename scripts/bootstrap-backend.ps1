@@ -8,10 +8,10 @@
 .EXAMPLE
     .\scripts\bootstrap-backend.ps1
 .EXAMPLE
-    .\scripts\bootstrap-backend.ps1 -StorageAccountName "stdevopsmk01" -Location "polandcentral"
+    .\scripts\bootstrap-backend.ps1 -StorageAccountName "stdevopsmk01" -Location "swedencentral"
 #>
 param (
-    [string]$Location = "polandcentral",
+    [string]$Location = "swedencentral",
     [string]$ResourceGroupName = "rg-devops-tfstate",
     [string]$StorageAccountName = "",
     [string]$ContainerName = "tfstate"
