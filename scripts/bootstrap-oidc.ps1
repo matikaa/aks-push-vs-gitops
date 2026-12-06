@@ -3,19 +3,21 @@
     Configures passwordless GitHub Actions authentication to Azure via OIDC (Workload Identity Federation).
 .DESCRIPTION
     Creates (or reuses) a Microsoft Entra ID App Registration and Service Principal,
-    assigns the specified RBAC role on the active subscription, and configures Federated Credentials
+    assigns the specified RBAC role on the active subscription, and creates or updates Federated Credentials
     for the main branch, 'production' environment (approval gate), and pull requests.
-    Outputs the exact IDs to add as GitHub Repository Secrets.
+    Supports both standard and GitHub immutable OIDC subjects (owner@id/repo@id).
 .EXAMPLE
-    .\scripts\bootstrap-oidc.ps1 -GitHubUser "my-github-username"
+    .\scripts\bootstrap-oidc.ps1 -GitHubUser "matikaa"
 .EXAMPLE
-    .\scripts\bootstrap-oidc.ps1 -GitHubUser "my-github-username" -GitHubRepo "aks-push-vs-gitops"
+    .\scripts\bootstrap-oidc.ps1 -GitHubUser "matikaa" -GitHubUserId "94419693" -GitHubRepoId "1464348833"
 #>
 param (
     [Parameter(Mandatory = $true, HelpMessage = "GitHub username or organization owning the repository")]
     [string]$GitHubUser,
 
     [string]$GitHubRepo = "aks-push-vs-gitops",
+    [string]$GitHubUserId = "",
+    [string]$GitHubRepoId = "",
     [string]$AppDisplayName = "sp-github-devops-lab",
     [string]$Role = "Owner"
 )
@@ -45,13 +47,31 @@ if ($LASTEXITCODE -ne 0) {
     throw "Not logged into Azure CLI. Run 'az login' first."
 }
 
+if ([string]::IsNullOrWhiteSpace($GitHubUserId) -or [string]::IsNullOrWhiteSpace($GitHubRepoId)) {
+    try {
+        $repoInfo = Invoke-RestMethod -Uri "https://api.github.com/repos/$GitHubUser/$GitHubRepo" -Method Get -TimeoutSec 5
+        if ($repoInfo.id -and $repoInfo.owner.id) {
+            $GitHubUserId = "$($repoInfo.owner.id)"
+            $GitHubRepoId = "$($repoInfo.id)"
+        }
+    } catch {
+        Write-Host "Could not query GitHub API automatically (private repo or offline). Using standard subject format." -ForegroundColor DarkYellow
+    }
+}
+
+$repoIdentifier = if (-not [string]::IsNullOrWhiteSpace($GitHubUserId) -and -not [string]::IsNullOrWhiteSpace($GitHubRepoId)) {
+    "${GitHubUser}@${GitHubUserId}/${GitHubRepo}@${GitHubRepoId}"
+} else {
+    "${GitHubUser}/${GitHubRepo}"
+}
+
 $subId = az account show --query id -o tsv
 Assert-AzSuccess "az account show (id)"
 $tenantId = az account show --query tenantId -o tsv
 Assert-AzSuccess "az account show (tenantId)"
 
 Write-Host "=== Bootstrap GitHub Actions OIDC Federation ===" -ForegroundColor Cyan
-Write-Host "GitHub Repo:     $GitHubUser/$GitHubRepo"
+Write-Host "GitHub Subject:  repo:$repoIdentifier"
 Write-Host "Subscription ID: $subId"
 Write-Host "App Name:        $AppDisplayName`n"
 
@@ -101,21 +121,20 @@ if ([string]::IsNullOrWhiteSpace($existingRole)) {
 }
 
 Write-Host "[4/4] Configuring GitHub OIDC Federated Credentials..." -ForegroundColor Yellow
-$existingCreds = @(az ad app federated-credential list --id $appObjId --query "[].name" -o tsv)
+$existingCredsJson = az ad app federated-credential list --id $appObjId -o json
 Assert-AzSuccess "az ad app federated-credential list"
+$existingCreds = @{}
+foreach ($cred in ($existingCredsJson | ConvertFrom-Json)) {
+    $existingCreds[$cred.name] = $cred.subject
+}
 
 $subjects = @(
-    @{ name = "gh-main-branch";  subject = "repo:${GitHubUser}/${GitHubRepo}:ref:refs/heads/main" },
-    @{ name = "gh-prod-env";     subject = "repo:${GitHubUser}/${GitHubRepo}:environment:production" },
-    @{ name = "gh-pull-request"; subject = "repo:${GitHubUser}/${GitHubRepo}:pull_request" }
+    @{ name = "gh-main-branch";  subject = "repo:${repoIdentifier}:ref:refs/heads/main" },
+    @{ name = "gh-prod-env";     subject = "repo:${repoIdentifier}:environment:production" },
+    @{ name = "gh-pull-request"; subject = "repo:${repoIdentifier}:pull_request" }
 )
 
 foreach ($item in $subjects) {
-    if ($existingCreds -contains $item.name) {
-        Write-Host "  Credential '$($item.name)' already exists, skipping." -ForegroundColor Gray
-        continue
-    }
-
     $credFile = Join-Path $env:TEMP "$($item.name).json"
     @{
         name      = $item.name
@@ -125,9 +144,26 @@ foreach ($item in $subjects) {
     } | ConvertTo-Json | Set-Content -Path $credFile -Encoding ASCII
 
     try {
-        az ad app federated-credential create --id $appObjId --parameters "@$credFile" --output none
-        Assert-AzSuccess "az ad app federated-credential create ($($item.name))"
-        Write-Host "  Added credential '$($item.name)' ($($item.subject))." -ForegroundColor Gray
+        if ($existingCreds.ContainsKey($item.name)) {
+            if ($existingCreds[$item.name] -eq $item.subject) {
+                Write-Host "  Credential '$($item.name)' already up to date, skipping." -ForegroundColor Gray
+            } else {
+                az ad app federated-credential update `
+                    --id $appObjId `
+                    --federated-credential-id $item.name `
+                    --parameters "@$credFile" `
+                    --output none
+                Assert-AzSuccess "az ad app federated-credential update ($($item.name))"
+                Write-Host "  Updated credential '$($item.name)' -> $($item.subject)." -ForegroundColor Green
+            }
+        } else {
+            az ad app federated-credential create `
+                --id $appObjId `
+                --parameters "@$credFile" `
+                --output none
+            Assert-AzSuccess "az ad app federated-credential create ($($item.name))"
+            Write-Host "  Added credential '$($item.name)' ($($item.subject))." -ForegroundColor Gray
+        }
     } finally {
         if (Test-Path $credFile) {
             Remove-Item $credFile -Force
