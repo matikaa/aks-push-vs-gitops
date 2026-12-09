@@ -37,7 +37,7 @@ aks-push-vs-gitops/
 │       ├── cluster-power.yml       # Pause (stop) and resume (start) AKS cluster from GitHub Actions
 │       ├── deploy-push.yml         # Push-based deployment pipeline + automated Lead Time report
 │       ├── deploy-gitops.yml       # GitOps deployment pipeline + automated ArgoCD sync report
-│       └── run-experiments.yml     # Automated Drift & Resource Overhead suite with GitHub Summary reports
+│       └── run-experiments.yml     # Automated Drift, Overhead & Rollback suite with GitHub Summary reports
 ├── terraform/
 │   ├── backend.tf                  # Declarative Remote State configuration in Azure Blob Storage
 │   ├── main.tf                     # Root module orchestration
@@ -200,8 +200,11 @@ All benchmark metrics are **automatically recorded directly in GitHub Actions Su
   - **CD Phase:** `kubectl apply` / ArgoCD reconciliation until `/version` serves the new version
   - **Total Lead Time:** End-to-end duration posted to the run's **Summary** tab.
 
-### Experiment 2 & Resource Overhead (Automated via Workflow or Locally)
-- **Via GitHub Actions (Recommended):** Open **Actions** -> **Experiments - Drift & Resource Overhead Report** -> **Run workflow** (`all`, `drift-test`, or `resource-overhead`). Results appear as formatted tables in the workflow **Summary** and in the `thesis-experiment-reports` artifact.
+### Experiment 2, 3 & Resource Overhead (Automated via Workflow or Locally)
+- **Via GitHub Actions (Recommended):** Open **Actions** -> **Experiments - Drift, Overhead & Rollback Report** -> **Run workflow**:
+  - `all` — runs Drift & Self-Healing (`drift-test`) + Resource Overhead (`resource-overhead`)
+  - `rollback-test` — runs Experiment 3 (`git revert` for GitOps vs `kubectl rollout undo` for Push) and measures MTTR automatically.
+  Results appear as formatted tables in the workflow **Summary** and in the `thesis-experiment-reports` artifact.
 - **Locally:**
   ```powershell
   .\scripts\measure-deployment-time.ps1 -EndpointUrl "http://<EXTERNAL_IP>" -ExpectedVersion "1.0.1"

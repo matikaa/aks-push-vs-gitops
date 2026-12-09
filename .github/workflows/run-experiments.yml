@@ -1,4 +1,4 @@
-name: "Experiments - Drift & Resource Overhead Report"
+name: "Experiments - Drift, Overhead & Rollback Report"
 
 on:
   workflow_dispatch:
@@ -12,10 +12,20 @@ on:
           - all
           - drift-test
           - resource-overhead
+          - rollback-test
+      push_rollback_version:
+        description: "Expected previous version for Push rollback (used only in rollback-test)"
+        required: false
+        default: "1.0.3"
+      gitops_trigger_refresh:
+        description: "Trigger immediate ArgoCD refresh during rollback-test (simulates webhook)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   id-token: write
-  contents: read
+  contents: write
 
 jobs:
   run-experiments:
@@ -28,6 +38,9 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Azure Login
         uses: azure/login@v2
@@ -73,6 +86,69 @@ jobs:
           } > overhead-report.md
 
           cat overhead-report.md >> $GITHUB_STEP_SUMMARY
+
+      - name: Run Experiment 3 - Rollback MTTR (GitOps git revert vs Push rollout undo)
+        if: ${{ github.event.inputs.experiment == 'rollback-test' }}
+        run: |
+          set -e
+
+          # 1. GitOps Rollback via git revert
+          LAST_GITOPS_SHA=$(git log -n 1 --grep="^chore(gitops): update sample-app" --format=%H)
+          if [ -z "$LAST_GITOPS_SHA" ]; then
+            echo "No chore(gitops) commit found to revert."
+            exit 1
+          fi
+
+          GITOPS_IP=$(kubectl get svc sample-app-gitops-svc -n app-gitops -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+          CURRENT_GITOPS_VER=$(curl -s "http://${GITOPS_IP}/version" | grep -o '"version":"[^"]*' | cut -d'"' -f4 || echo "unknown")
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git revert --no-commit "$LAST_GITOPS_SHA"
+          TARGET_GITOPS_VER=$(grep -A1 'name: APP_VERSION' deployments/gitops/base/deployment.yaml | grep 'value:' | sed -E 's/.*value: "([^"]*)".*/\1/')
+          git commit -m "chore(gitops): revert sample-app from ${CURRENT_GITOPS_VER} to ${TARGET_GITOPS_VER} [skip ci]"
+
+          GITOPS_START_TS=$(date +%s)
+          git push origin main
+
+          if [ "${{ github.event.inputs.gitops_trigger_refresh }}" = "true" ]; then
+            kubectl patch application sample-app-gitops -n argocd --type merge -p '{"metadata":{"annotations":{"argocd.argoproj.io/refresh":"normal"}}}'
+          fi
+
+          pwsh -File scripts/measure-deployment-time.ps1 \
+            -EndpointUrl "http://${GITOPS_IP}" \
+            -ExpectedVersion "${TARGET_GITOPS_VER}" \
+            -MaxTimeoutSeconds 360
+          GITOPS_END_TS=$(date +%s)
+          GITOPS_MTTR=$(( GITOPS_END_TS - GITOPS_START_TS ))
+
+          # 2. Push-based Rollback via imperative kubectl rollout undo
+          PUSH_IP=$(kubectl get svc sample-app-push-svc -n app-push -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+          CURRENT_PUSH_VER=$(curl -s "http://${PUSH_IP}/version" | grep -o '"version":"[^"]*' | cut -d'"' -f4 || echo "unknown")
+          TARGET_PUSH_VER="${{ github.event.inputs.push_rollback_version }}"
+
+          PUSH_START_TS=$(date +%s)
+          kubectl rollout undo deployment/sample-app-push -n app-push
+          kubectl rollout status deployment/sample-app-push -n app-push --timeout=180s
+
+          pwsh -File scripts/measure-deployment-time.ps1 \
+            -EndpointUrl "http://${PUSH_IP}" \
+            -ExpectedVersion "${TARGET_PUSH_VER}" \
+            -MaxTimeoutSeconds 180
+          PUSH_END_TS=$(date +%s)
+          PUSH_UNDO_MTTR=$(( PUSH_END_TS - PUSH_START_TS ))
+
+          cat <<EOF > rollback-report.md
+          ### Experiment 3: Rollback MTTR Report
+
+          | Model & Method | Rollback Path | Measured MTTR | Auditability / SSOT |
+          | :--- | :---: | :---: | :--- |
+          | **GitOps (\`git revert\` + ArgoCD)** | \`${CURRENT_GITOPS_VER}\` -> \`${TARGET_GITOPS_VER}\` | **${GITOPS_MTTR}s** | Full Git audit trail; no CI rebuild needed |
+          | **Push (\`kubectl rollout undo\`)** | \`${CURRENT_PUSH_VER}\` -> \`${TARGET_PUSH_VER}\` | **${PUSH_UNDO_MTTR}s** | Creates configuration drift vs Git/CI logs |
+          EOF
+
+          cat rollback-report.md >> $GITHUB_STEP_SUMMARY
 
       - name: Upload Experiment Reports
         if: always()
