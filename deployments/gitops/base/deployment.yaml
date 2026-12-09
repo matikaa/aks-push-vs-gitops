@@ -24,7 +24,7 @@ spec:
             - containerPort: 8080
           env:
             - name: APP_VERSION
-              value: "1.0.3"
+              value: "1.0.4"
             - name: DEPLOYMENT_MODE
               value: "gitops"
             - name: SPRING_DATASOURCE_URL
