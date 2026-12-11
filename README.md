@@ -68,7 +68,8 @@ aks-push-vs-gitops/
 │   ├── measure-deployment-time.ps1 # Experiment 1: Deployment lead time measurement
 │   └── test-drift.ps1              # Experiment 2: Configuration drift & self-healing verification
 └── docs/
-    └── thesis_architecture.md      # Research methodology, thesis statement, experiments & comparison matrix
+    ├── thesis_architecture.md      # Research methodology, thesis statement, experiments & comparison matrix
+    └── experiment_results.md       # Collected empirical results, tables & screenshot placeholders
 ```
 
 ---
@@ -155,8 +156,6 @@ In your GitHub repository (**Settings -> Secrets and variables -> Actions**), co
 | `AZURE_TENANT_ID` | Microsoft Entra ID Tenant ID |
 | `AZURE_SUBSCRIPTION_ID` | Azure Subscription ID |
 | `ACR_NAME` | Globally unique Azure Container Registry name (e.g., `acrdevopsmk01`) |
-| `AKS_CLUSTER_NAME` | *(Optional)* AKS cluster name (defaults to `aks-devops-lab`) |
-| `AKS_RESOURCE_GROUP` | *(Optional)* AKS resource group name (defaults to `rg-devops-lab`) |
 
 ### Enable Manual Approval Gate
 To pause Terraform `apply` and `destroy` jobs for manual review after generating the plan:
@@ -211,7 +210,7 @@ All benchmark metrics are **automatically recorded directly in GitHub Actions Su
   .\scripts\test-drift.ps1 -ReportPath drift-report.md -RestorePushAfterTest
   ```
 
-See [docs/thesis_architecture.md](docs/thesis_architecture.md) for the full methodology covering all four experiments (Lead Time, Drift, Rollback MTTR, and Security Analysis).
+See [docs/thesis_architecture.md](docs/thesis_architecture.md) for the full methodology and [docs/experiment_results.md](docs/experiment_results.md) for the collected empirical results across all four experiments (Lead Time, Drift, Rollback MTTR, and Security Analysis).
 
 ---
 
